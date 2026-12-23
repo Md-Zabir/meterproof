@@ -1,0 +1,20 @@
+<?php require '../includes/app.php'; $me=role('resident');
+handle(function()use($me){
+  $b=(int)post('bill_id');
+  if(!q('SELECT 1 FROM bills b JOIN meter_readings r ON r.id=b.reading_id JOIN meters m ON m.id=r.meter_id JOIN units u ON u.id=m.unit_id WHERE b.id=? AND u.resident_id=?',[$b,$me['id']])->fetch())throw new Exception('That bill is not yours.');
+  if(q("SELECT 1 FROM bill_queries WHERE bill_id=? AND resident_id=? AND status IN('open','in review')",[$b,$me['id']])->fetch())throw new Exception('This bill already has an active dispute.');
+  q('INSERT INTO bill_queries(resident_id,bill_id,complaint) VALUES(?,?,?)',[$me['id'],$b,need('complaint',1000)]);return 'Correction request sent.';});
+top('My apartment');
+$units=q('SELECT * FROM units WHERE resident_id=?',[$me['id']])->fetchAll();
+echo "<p>".e($me['name']).": ".e(implode(', ',array_map(fn($u)=>$u['building_name'].' '.$u['apartment_number'],$units))?:'no apartment assigned yet')."</p>";
+$from='FROM meter_readings r JOIN meters m ON m.id=r.meter_id JOIN units u ON u.id=m.unit_id LEFT JOIN bills b ON b.reading_id=r.id WHERE u.resident_id=?';
+$rows=q("SELECT r.*,m.meter_type,m.meter_number,b.id bill_id,b.billing_period,b.consumption_cost,b.additional_charges,b.total_amount,b.due_date,b.status $from AND r.approval_status='approved' ORDER BY r.reading_date DESC,m.meter_type",[$me['id']])->fetchAll();
+$bills=array_filter($rows,fn($r)=>$r['bill_id']);
+stats(['Bills'=>count($bills),'Amount due'=>number_format(array_sum(array_map(fn($r)=>$r['status']==='unpaid'?$r['total_amount']:0,$bills)),2)]);
+echo "<div class='row g-3 mb-4'>";chart('electricity','u.resident_id=?',[$me['id']]);chart('water','u.resident_id=?',[$me['id']]);echo "</div><h2>Latest readings</h2><div class='row g-3 mb-4'>";
+foreach(array_slice($rows,0,6) as $r) echo "<div class='col-md-4'><div class='panel'>".photo($r)."<h2>".ucfirst($r['meter_type'])."</h2>".e($r['meter_number']).", {$r['reading_date']}<br>Previous {$r['previous_reading']}, current {$r['current_reading']}<br><b>{$r['consumption']} units</b></div></div>";
+echo "</div><h2>Bills</h2><div class='table-responsive'><table class='table'><tr><th>Month<th>Type<th>Units<th>Cost + extra<th>Total<th>Due<th>Status<th>Proof<th>Correction</tr>";
+foreach($bills as $b) echo "<tr><td>{$b['billing_period']}<td>{$b['meter_type']}<td>{$b['consumption']}<td>{$b['consumption_cost']} + {$b['additional_charges']}<td><b>{$b['total_amount']}</b><td>{$b['due_date']}<td>".badge($b['status'])."<td>".($b['photograph']?"<a href='../photo.php?id={$b['id']}'>Photo</a>":'None')."<td><details><summary>Request</summary><form method='post'>".csrf()."<input type='hidden' name='bill_id' value='{$b['bill_id']}'><textarea class='form-control' name='complaint' maxlength='1000' required aria-label='Complaint'></textarea><button class='btn btn-sm btn-primary mt-1'>Send request</button></form></details>";
+echo "</table></div><h2>My disputes</h2>";
+foreach(q('SELECT * FROM bill_queries WHERE resident_id=? ORDER BY id DESC',[$me['id']]) as $d) echo "<div class='panel mb-2'>Bill #{$d['bill_id']} ".badge($d['status'])."<p>".e($d['complaint'])."</p><b>Manager:</b> ".e($d['manager_response']?:'Waiting for a response.')."</div>";
+bottom();
